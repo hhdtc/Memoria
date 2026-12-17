@@ -49,6 +49,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.structuredContent['editor'],'Claude')
             self.assertTrue((await codex.call_tool('memory_update',patch)).isError)
             self.assertEqual(len(m.history(i)),2)
+            await claude.call_tool('memory_write',{'title':'重复记录','content':patch['content']})
+            result = await codex.call_tool('memory_consolidate',{})
+            self.assertEqual(result.structuredContent['new'],1)
+            result = await claude.call_tool('memory_dreams',{})
+            self.assertEqual(result.structuredContent['items'][0]['kind'],'重复')
             result = subprocess.check_output([sys.executable,app,'hook'],env=self.env,
                 input=json.dumps({'prompt':'稳定版什么时候发布？'}).encode())
             self.assertIn('周四',json.loads(result)['hookSpecificOutput']['additionalContext'])
@@ -70,7 +75,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     def test_multilingual(self):
         m.save(m.Note(title='饮食',content='我最喜欢的水果是苹果。'),'我')
         m.save(m.Note(title='数据库',content='连接到远程服务器必须使用专线。'),'我')
-        self.assertEqual(m.search('my favorite fruit')['items'][0]['title'],'饮食')
+        hit = m.search('my favorite fruit')['items'][0]
+        self.assertEqual(hit['title'],'饮食')
+        self.assertTrue(any('双曲距离' in w for w in hit['reasons']))
+        self.assertGreater(hit['score'],m.search('my favorite fruit',use_river=False)['items'][0]['score'])
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ from datetime import datetime, timezone, date
 from pathlib import Path
 
 import numpy as np
+import river
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from download import folder, files
@@ -75,7 +76,20 @@ def connect(write=False):
           PRIMARY KEY(id,version));
         CREATE TABLE IF NOT EXISTS chunks(id INTEGER, part INTEGER, body TEXT, embedding BLOB,
           PRIMARY KEY(id,part));
+        CREATE TABLE IF NOT EXISTS dreams(
+          key TEXT PRIMARY KEY,a INTEGER,av INTEGER,b INTEGER,bv INTEGER,
+          kind TEXT,why TEXT,summary TEXT,insight TEXT,confidence REAL,created TEXT,
+          status TEXT DEFAULT 'pending',active INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS dream_state(
+          id INTEGER PRIMARY KEY,enabled INTEGER DEFAULT 1,revision INTEGER DEFAULT 0,last_run TEXT);
+
+        CREATE TRIGGER IF NOT EXISTS invalidate_dreams AFTER UPDATE ON notes BEGIN
+          UPDATE dreams SET active=0 WHERE a=NEW.id OR b=NEW.id;
+        END;
         """)
+        if not con.execute('SELECT 1 FROM dream_state').fetchone():
+            con.execute('INSERT OR IGNORE INTO dream_state(id) VALUES(1)')
+            con.commit()
         with con:
             con.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             yield con
@@ -147,7 +161,7 @@ def tokens(s):
 
 
 def search(q='', book='', tag='', author='', pinned=False, deleted=False,
-           since='', until='', limit=50, offset=0, order=''):
+           since='', until='', limit=50, offset=0, order='', use_river=True):
     if since:
         date.fromisoformat(since)
     if until:
@@ -159,13 +173,15 @@ def search(q='', book='', tag='', author='', pinned=False, deleted=False,
                  and (not tag or tag.lower() in n['tags']) and (not author or n['author'] == author)
                  and (not pinned or n['pinned']) and since <= n['created'][:10] <= (until or '9999-12-31')}
         if q and notes and not deleted:
+            links = [r for r in c.execute("SELECT * FROM dreams WHERE active AND status!='dismissed'")
+                     if r['a'] in notes and r['b'] in notes]
             chunks = [r for r in c.execute('SELECT * FROM chunks') if r['id'] in notes]
     if not q:
         ranked = list(notes.values())
     elif deleted:
         ranked = [n for n in notes.values() if q in (n['title']+n['content']+' '.join(n['tags'])).lower()]
     elif notes:
-        ranked = rank(q, notes, chunks)
+        ranked = rank(q, notes, chunks, links, use_river)
     else:
         ranked = []
     if order in ('最早创建', '最新创建', '最近更新'):
@@ -173,9 +189,10 @@ def search(q='', book='', tag='', author='', pinned=False, deleted=False,
     return {'total': len(ranked), 'items': ranked[offset:offset+limit]}
 
 
-def rank(q, notes, chunks):
+def rank(q, notes, chunks, links, use_river):
     query = set(tokens(q))
     v = vector(q)
+    distances, tag_geometry = river.geometry(v, chunks, notes) if use_river else ({}, {})
     # BM25, with document frequencies measured over the filtered chunk set.
     bags = []
     df = Counter()
@@ -200,32 +217,45 @@ def rank(q, notes, chunks):
             reasons.append('关键词')
         if sim >= .45:
             reasons.append('语义')
+        dist = distances.get((i,row['part']))
+        if dist is not None and (sim >= .43 or bm25 or exact):
+            score += .18 * math.exp(-dist / 1.65)
+            reasons.append(f'双曲距离 {dist:.2f}')
         if score > best.get(i, (0,))[0]:
             best[i] = (score, reasons, row['body'])
-    # Direct tags and high-confidence hits seed a normalized co-occurrence graph.
-    seeds, freq, edges = Counter(), Counter(), defaultdict(Counter)
-    for i, n in notes.items():
-        for t in n['tags']:
-            freq[t] += 1
-            edges[t].update(u for u in n['tags'] if u != t)
-            if t in q:
-                seeds[t] = 1.
-            elif best.get(i, (0,))[0] >= .44:
-                seeds[t] = max(seeds[t], .35)
-    spread = Counter()
-    for t, weight in seeds.items():
-        for u, count in edges[t].items():
-            spread[u] = max(spread[u], weight * count / math.sqrt(freq[t]*freq[u]))
+    paths = river.routes(q, notes, best, tag_geometry) if use_river else {}
+    # One extra hop per dream, never propagate generated prose or disputed facts.
+    related = {}
+    for link in links:
+        if link['kind'] == '待核对':
+            continue
+        for src,dst in [(link['a'],link['b']),(link['b'],link['a'])]:
+            strength = best.get(src,(0,))[0]
+            approved = link['status'] == 'accepted'
+            if strength < .38 or (not approved and link['confidence'] < .72):
+                continue
+            reward = min(1.,strength) * (.23 if approved else .12)
+            if reward > related.get(dst,(0,))[0]:
+                related[dst] = (reward,src)
     results = []
     now = datetime.now(timezone.utc)
     for i, n in notes.items():
         score, why, excerpt = best.get(i, (0, [], n['content'][:160]))
-        boost, tag = max(((max(seeds[t]*.54, spread[t]*.21), t) for t in n['tags']), default=(0, ''))
-        if boost:
-            why.append(('标签 · ' if tag in q else '联想 · ') + tag)
-        if score+boost < .065 or not why:
+        direct = [t for t in n['tags'] if t in q]
+        if direct:
+            score += .54
+            why.append('标签 · ' + max(direct,key=len))
+        strength, path = max((paths.get(t,(0,[])) for t in n['tags']), default=(0,[]))
+        if path and not direct:
+            score += min(.18, .42*strength)
+            why.append('河网 · ' + ' → '.join(path))
+        if i in related:
+            reward, src = related[i]
+            score += reward
+            why.append(f'梦境关联 · #{src}')
+        if score < .065 or not why:
             continue
         days = max(0, (now-datetime.fromisoformat(n['created'])).days)
-        score = (score+boost) * (.78+.22*2**(-days/45)) + .04*n['pinned']
+        score = score * (.78+.22*2**(-days/45)) + .04*n['pinned']
         results.append(dict(n, score=round(score, 4), reasons=why, excerpt=excerpt))
     return sorted(results, key=lambda n: -n['score'])

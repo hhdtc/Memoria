@@ -60,11 +60,31 @@ MCP 提供主动工具。要在每轮提交时自动查找，运行 `python conn
 | --- | --- |
 | [DailyNote](https://github.com/lioensky/VCPToolBox/blob/main/Plugin/DailyNote/plugin-manifest.json) 负责日记创建、更新及写入协调 | 笔记本对应日记集合。正文、作者、最后编辑人、UTC 时间、标签、快照与向量在 SQLite WAL 的同一写事务内生效，版本号防止旧写入覆盖修改。 |
 | [KnowledgeBaseManager](https://github.com/lioensky/VCPToolBox/blob/main/KnowledgeBaseManager.js) 协调文件、分块和索引 | 每段最多 160 字符，重叠 32 字符。带标题计算本地 MiniLM 归一化向量，模型最多处理 128 tokens，超出的尾部可能被截断。关键词仍覆盖整段。 |
-| [TagMemoEngine](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoEngine.js) 与 [TagMemoV10](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoV10Engine.js) | 查询直接命中的标签和高分片段标签作为起点。用共现次数除以两个标签出现次数乘积的平方根，向相邻标签传播一次。详情显示关键词、语义或关联标签。 |
+| [TagMemoEngine](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoEngine.js) 与 [TagMemoV10](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoV10Engine.js) | 查询直接命中的标签和高分片段标签作为起点。用共现次数除以两个标签出现次数乘积的平方根，向相邻标签最多传播两次。详情显示关键词、语义或关联标签。 |
 | [RAGDiaryPlugin](https://github.com/lioensky/VCPToolBox/blob/main/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js) 支持时间路、父文档展开、联合检索和去重 | 在指定范围做中文双字、英文词 BM25 和余弦相似度检索。每条取最佳片段，叠加标签分、时间衰减和置顶分。45 天后新鲜度加成减半，旧记录仍保留基础权重。memory_read 回到整条。 |
 | VCP 在模型调用前提供相关上下文 | 通过可选 UserPromptSubmit 钩子注入片段。模型可继续调用 memory_search、memory_read、memory_write、memory_update、memory_history。 |
 
-未复刻 Rust VexusMemo、RiverMemo 双曲几何、OneRing 多尺度时间线、梦境整理或全量请求代理。检索为本地线性扫描，标签图按查询过滤范围即时构建，没有大规模向量索引。未实现跨设备同步、团队鉴权或笔记本权限隔离。
+## 双曲检索与联想
+
+在网页“筛选”中可切换“双曲与河网检索”。默认启用，MCP 的 memory_search 支持 use_river=false 对照。输入关键词后打开某条搜索结果，查看召回依据。数字表示查询与最佳命中片段在当前检索范围中的双曲距离，越小越近，不能当作概率，切换检索范围后距离可能变化。
+
+- [RiverMemo 拓扑文档](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/docs/RIVERMEMO_TOPOLOGY_V3.md) 区分双曲片段候选、标签观测和拓扑读出。Memoria 用 Python 和 NumPy 实现了这三个环节的轻量版本。与上游 Rust 的变曲率几何、Cone-AGS、NNLS 残差分解、动态虫洞和 Ω 路径评分有差异，未做等效性或优越性评测。
+- river.py 在每次查询的范围内按条目求均值轴，减弱沿共同背景方向的分量。标签用相关笔记向量的质心表示，频率高的标签更靠近中心。标签、片段和查询投影到曲率为 −1 的庞加莱球，半径为 tanh(深度/2)。片段双曲距离 d 贡献 0.18 × exp(−d/1.65)，保留 BM25 和余弦证据。没有向量的记录仍走词法和标签检索。
+- 以直接匹配标签、高分笔记和近邻标签作为种子。每步沿共现强度归一化的边传播，最多两跳，保留最强简单路径，避免环路与重复计分。可用“果园、种植”“种植、土壤”“土壤”三条标签集试验查询“果园”。关闭此开关保留字面标签、关键词、余弦和独立的梦境关联。
+
+## 梦境整理与自主记忆重组
+
+[VCP AgentDream 文档](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/AgentDream.md) 描述种子日记、联想、梦叙事和操作审批。Memoria 采用可追溯的派生关联，原文与版本历史都保留。整理属于后台数据处理，没有模拟意识。
+
+1. 启动网页后，点侧栏“梦境整理 → 立即整理”。网页服务运行期间，后台每分钟检查一次。默认在记忆有变化且停止写入满 10 分钟后整理，可在面板关闭。仅开 MCP 时，可调用 memory_consolidate 或在同一环境执行 `python app.py dream`。手动操作会扫描全部笔记本，配对限定在各自笔记本内。
+2. 用标题、标签、词汇交集、语义相似度找出重复、近似和关联。对标题相同或高度相似的记录，数值、星期、否定表达的差异可能触发“待核对”。规则可能误报或漏报，无法裁定哪个版本有效。每条最多保留三组配对。摘要由两个来源的原句摘录组成，可点击版本编号看原文。
+3. 除待核对外，规则分至少 0.72 或经人采纳的关联会参与分组和单跳检索加权。连通分量形成记忆组，每条建议最多展示 30 个组员编号。若 A 关联 B、B 关联 C，三者在同一组，搜索不会沿整组无限扩散。采纳增加关联权重，忽略移除此条梦境关联，撤销恢复默认规则。独立标签路径仍可命中。待核对只允许标记已阅，不参与关联加权。Hook 在同一笔记本对正文相同的记录去重。
+4. Codex 和 Claude 通过 memory_dreams(book, limit, offset) 阅读建议、组员、来源 ID 和版本。人工审阅在网页进行。编辑、移动或删除原文会立即使对应旧关联失效。历史派生行仍保留在本地 SQLite 中。整理期间若发生写入，丢弃过期结果，下次重试。重新运行同一来源版本保留审阅状态。
+5. 默认仅本地摘录。可选在本机启动 Ollama，给运行整理的进程设置环境变量 MEMORIA_OLLAMA_MODEL 为已安装的本地模型名。每轮最多对 3 条未生成联想的待审建议调用 127.0.0.1:11434/api/generate，请求包含两个来源摘录。请使用可信的本地模型。接口不可用时保留原文摘录。生成的短梦境叙事和感悟只出现在审阅结果，不写入原始记忆，不进入检索索引与自动 Hook。未配置模型时不会生成此类叙事。
+
+升级旧版前先停止服务并备份 data 目录。仅替换程序文件，保留原数据库和模型，重启网页及两个 MCP 服务后自动添加派生表。运行 `python -m unittest -v` 可检查距离、标签路径、版本失效、并发写入、审批、分组和客户端协议。
+
+检索是线性扫描，整理对单个笔记本做两两比较，时间复杂度为 O(n²)，适合小型个人库。没有实现 OneRing 多尺度时间线、自动删改原文、完整 VCP 请求代理、跨设备同步、团队鉴权或笔记本权限隔离。
 
 ## 数据安全与维护
 

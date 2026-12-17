@@ -1,5 +1,6 @@
 const $=s=>document.querySelector(s), dialog=$('dialog'), menu=$('#menu')
 const paths={
+ moon:'M20 14A9 9 0 0 1 10 4a9 9 0 1 0 10 10M17 3v6m-3-3h6',
  panel:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M9 4v16',
  right:'M9 6l6 6-6 6',down:'M6 9l6 6 6-6',arrow:'M6 18L18 6M7 6h11v11',
  plus:'M12 5v14M5 12h14',x:'M6 6l12 12M18 6L6 18',
@@ -41,6 +42,7 @@ function nav(){
  let colors=['#d47750','#668f83','#738ab6','#b78aca','#b69b4c']
  let row=(op,name,pic,count,active,value)=>btn(op,pic+'<span>'+esc(name)+'</span><small>'+count+'</small>',active?'active':'',value)
  $('#nav').innerHTML='<h4>记忆库</h4>'+Object.keys(labels).map((k,i)=>row('tab',labels[k],icon(['layers','pin','trash'][i]),[data.count,data.pins,data.trash][i],tab===k&&!book&&!tag,k)).join('')+
+ btn('dreams',icon('moon')+'梦境整理')+
  '<h4>笔记本<button title="在新笔记本中写入记忆" data-do="newbook">'+icon('plus')+'</button></h4>'+
  Object.entries(data.books).map(([k,c],i)=>row('book',k,icon('book',colors[i%5]),c,book===k,k)).join('')+
  '<h4>常用标签'+(data.tags.length?btn('tags','全部 '+icon('right')):'')+'</h4><div class="tags">'+
@@ -66,7 +68,7 @@ function draw(){
  $('#online').textContent=data.demo?'示例库在线':'本地库在线'
  $('#count').textContent=q.value?'找到 '+data.total+' 条相关记忆':'共 '+data.total+' 条记忆'
  $('#sort span').textContent=order
- $('#filter').classList.toggle('active',!!($('#source').value||$('#since').value||$('#until').value))
+ $('#filter').classList.toggle('active',!!(!$('#river').checked||$('#source').value||$('#since').value||$('#until').value))
  $('#cards').className=view
  for(let k of ['grid','list']) $('[data-do="'+k+'"]').classList.toggle('active',view===k)
  $('#cards').innerHTML=data.items.map(card).join('')||'<div class="empty"><h3>暂无记忆</h3><p>试试其他关键词，或调整筛选条件</p>'+btn('all','查看全部','control')+'</div>'
@@ -75,7 +77,7 @@ function draw(){
 async function load(){
  const id=++tick
  try{
-  const d=await api('list',{book,tag,pinned:tab==='pin',deleted:tab==='trash',q:q.value,author:$('#source').value,since:$('#since').value,until:$('#until').value,limit,order})
+  const d=await api('list',{book,tag,pinned:tab==='pin',deleted:tab==='trash',q:q.value,use_river:$('#river').checked,author:$('#source').value,since:$('#since').value,until:$('#until').value,limit,order})
   if(id!==tick)return
   data=d;draw()
  }catch(e){toast(e.message);$('#online').textContent='连接异常'}
@@ -84,6 +86,36 @@ function modal(title,html){
  dialog.innerHTML='<div class="row"><h2>'+esc(title)+'</h2><button title="关闭" data-do="close">'+icon('x')+'</button></div>'+html+'<div class="error"></div>'
  if(!dialog.open)dialog.showModal()
 }
+let dreamPage=0
+async function dreamPanel(message=''){
+ const d=await api('dreams',{offset:dreamPage})
+ const rows=d.items.map(item=>{
+  const state=item.status==='dismissed'?'已忽略':item.status==='accepted'?(item.kind==='待核对'?'已阅':'已采纳'):item.kind==='待核对'?'待核对':item.confidence>=.72?'自动关联':'待审核'
+  const action=(status,label,cls='')=>btn('review',label,cls,item.key+'|'+status)
+  return `<section class="pair">
+   <div class="row"><b>${esc(item.kind)}</b><small>${esc(item.book)}</small><div class="grow"></div><small>${state}</small></div>
+   <p>${esc(item.why)}${item.group.length?'　·　同组记忆 '+item.group.map(i=>'#'+i).join('、'):''}</p>
+   <div class="quote">${esc(item.summary)}</div>
+   ${item.insight?'<p class="insight">模型联想 · 仅供参考<br>'+esc(item.insight)+'</p>':''}
+   <div class="row">
+    ${[item.a,item.b].map((id,i)=>btn('inspect','#'+id+' v'+(i?item.bv:item.av),'chipLink',id+'|'+(i?item.bv:item.av))).join('')}
+    <div class="grow"></div>
+    ${item.status==='pending'?action('dismissed','忽略')+action('accepted',item.kind==='待核对'?'标记已阅':'采纳关联','adopt'):action('pending','撤销')}
+   </div>
+  </section>`
+ }).join('')
+ const scroll=$('.pairs')?.scrollTop||0
+ modal('梦境整理',`<div class="dreamBody">
+  <p>按笔记本回看旧记忆，提取原文并连接相关条目。采纳会加强检索关联，忽略会移除关联，原文始终保留。</p>
+  <div class="dreamControls"><label><input type="checkbox" data-do="auto" ${d.enabled?'checked':''}> 停止写入 10 分钟后自动整理</label>
+   ${btn('dreamRun',icon('moon')+'立即整理','primary')}</div>
+  <p class="last">${d.last_run?'上次整理 · '+new Date(d.last_run).toLocaleString():'尚未整理'} · ${d.total} 条建议 · ${d.clusters} 个关联组${d.dirty?' · 有新变化':''}<br>${d.model?'本地模型 · '+esc(d.model):'本地摘录模式'}${message?'　'+esc(message):''}</p>
+  <div class="pairs">${rows||'<p class="empty">暂无关联。添加同一主题的两条记忆后再试。</p>'}</div>
+  ${d.total>100?'<div class="row">'+(dreamPage?btn('dreamPrev','上一页'):'')+(dreamPage+100<d.total?btn('dreamNext','下一页'):'')+'</div>':''}
+ </div>`)
+ $('.pairs').scrollTop=scroll
+}
+
 function detail(n){
  current=n
  modal(n.title,`<p>${esc(n.book)}　·　${esc(n.author)} 创建　·　v${n.version}</p>
@@ -123,6 +155,7 @@ function clearQuery(){
  q.value='';$('#clear').hidden=true;$('kbd').hidden=false;order='最近更新'
 }
 function reset(){
+ $('#river').checked=true
  for(let el of ['source','since','until'])$('#'+el).value=''
 }
 function select(op,val){
@@ -145,6 +178,30 @@ document.addEventListener('click',async e=>{
  const {do:op,val}=el.dataset,n=current
  try{
  switch(op){
+ case 'dreams':dreamPage=0;await dreamPanel();break
+ case 'dreamNext':dreamPage+=100;await dreamPanel();break
+ case 'dreamPrev':dreamPage=Math.max(0,dreamPage-100);await dreamPanel();break
+ case 'dreamBack':await dreamPanel();break
+ case 'dreamRun':{
+  el.disabled=true;el.textContent='正在整理…'
+  try{
+   const result=await api('consolidate')
+   if(dialog.open&&$('.dreamBody')){
+    dreamPage=0
+    await dreamPanel(result.busy?'已有任务运行中':result.stale?'来源有变，请重试':'新增 '+result.new+' 组')
+   }
+   load()
+  }finally{el.disabled=false;el.textContent='立即整理'}
+  break}
+ case 'review':{
+  const [key,status]=val.split('|')
+  await api('review',{key,status});await dreamPanel();load();break}
+ case 'inspect':{
+  const [id,version]=val.split('|').map(Number)
+  const src=await api('source',{id,version})
+  modal(src.title,'<p>'+esc(src.book)+' · '+esc(src.author)+' · v'+version+'</p><div class="prose">'+esc(src.content)+'</div>'+btn('dreamBack','返回梦境整理','control'))
+  break}
+ case 'auto':await api('auto',{enabled:el.checked});await dreamPanel();break
  case 'close':dialog.close();break
  case 'sidebar':document.body.classList.toggle('collapsed');break
  case 'all':case 'tab':case 'book':case 'tag':select(op,val);break
@@ -164,7 +221,7 @@ document.addEventListener('click',async e=>{
  case 'history':{
   const snapshots=await api(op,{id:n.id})
   modal('版本记录',snapshots.map((v,i)=>`<details ${i?'':'open'}><summary>v${v.version} · ${esc(v.editor)} · ${new Date(v.updated).toLocaleString()} ${v.deleted?'已移除':''}</summary><b>${esc(v.title)}</b><p>${esc(v.book)} · ${esc(v.tags.join(' / '))}</p><div class="prose">${esc(v.content)}</div></details>`).join(''));break}
- case 'status':modal('存储与索引',`<p>${data.demo?'当前为独立示例库，请勿写入敏感资料。':'当前为共享记忆库。'}共 ${data.count} 条记忆，回收站 ${data.trash} 条。</p><div class="prose">SQLite · WAL\n${data.semantic?'多语言 MiniLM · 384 维本地向量':'向量模型未安装 · 运行 python download.py 后重启并执行 python app.py reindex'}\nBM25 关键词检索 · 标签联想 · 时间衰减</div><p>来源标识代表创建者。回收站和历史版本保留原文。日期筛选按 UTC 创建日期计算。</p>`);break
+ case 'status':modal('存储与索引',`<p>${data.demo?'当前为独立示例库，请勿写入敏感资料。':'当前为共享记忆库。'}共 ${data.count} 条记忆，回收站 ${data.trash} 条。</p><div class="prose">SQLite · WAL\n${data.semantic?'多语言 MiniLM · 384 维本地向量':'向量模型未安装 · 运行 python download.py 后重启并执行 python app.py reindex'}\nBM25 关键词检索 · 双曲距离 · 两跳标签传播 · 时间衰减</div><p>来源标识代表创建者。回收站和历史版本保留原文。日期筛选按 UTC 创建日期计算。</p>`);break
  case 'guide':modal('接入共享记忆',`<p>在项目目录安装依赖后，使用同一个 Python 环境和 app.py 绝对路径注册 MCP 服务。将下方路径换为本机实际路径。</p>
  <h3>Codex</h3><pre>codex mcp add memoria -- /path/python /path/app.py mcp --agent Codex</pre>
  <h3>Claude Code</h3><pre>claude mcp add --scope user memoria -- /path/python /path/app.py mcp --agent Claude</pre>
