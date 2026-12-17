@@ -1,6 +1,17 @@
 # Memoria · 共享记忆库
 
-为同一台计算机上的 Codex CLI、Claude Code 和人提供共享长期记忆。Python + SQLite + MCP stdio + 本地网页。独立实现，无需运行 VCP 服务，无需模型 API 密钥。适合个人和单机小型知识库。
+Memoria 让你、Codex CLI 和 Claude Code 在同一台计算机上共享长期记忆。你可以通过本地网页管理记忆，两个助手通过 MCP 读写同一个 SQLite 数据库。默认配置无需模型 API 密钥。
+
+## 参考项目与致谢
+
+> [!NOTE]
+> **Memoria 的长期记忆设计主要参考了 [lioensky/VCPToolBox](https://github.com/lioensky/VCPToolBox)（[VCP 官网](https://www.vcptoolbox.com/)）。** 感谢 VCPToolBox 作者和贡献者公开源码与设计文档。Memoria 独立实现了下列功能，无需部署 VCP 服务。
+
+- **记忆写入与召回** · 参考 DailyNote、KnowledgeBaseManager 和 RAGDiaryPlugin，将日记分块检索，并保留回到原文的入口。详见[模块对照表](#设计与-vcp-的对应)。
+- **标签联想与双曲检索** · 参考 TagMemo 和 RiverMemo，用标签共现连接相关记忆。[Memoria 的检索实现](river.py)采用固定负曲率的庞加莱球，标签传播最多两跳。
+- **梦境整理** · 参考 AgentDream 回顾旧日记和人工审批的流程。[Memoria 的整理实现](dream.py)保留原文，为关联建议记录来源和版本，支持采纳、忽略与撤销。
+
+模型、推理工具、MCP 接口与图标的来源见[第三方资源](#第三方资源)。
 
 ## 第一次启动
 
@@ -54,14 +65,16 @@ MCP 提供主动工具。要在每轮提交时自动查找，运行 `python conn
 
 ## 设计与 VCP 的对应
 
-参照[官网](https://www.vcptoolbox.com/)链接的 [VCPToolBox 主仓库](https://github.com/lioensky/VCPToolBox)。对照的是查阅时的 main 分支，链接会随上游变动。以下是源码审阅与本项目的取舍，未运行上游完整服务或做效果等价评测。
+以下链接固定到 [VCPToolBox `511635d`](https://github.com/lioensky/VCPToolBox/tree/511635d38ff1ba4f3dfead2f369690035fb74777)，便于逐项核对。对照依据是上游源码与文档，尚未运行完整的 VCP 服务或评测两者的效果是否相当。
 
 | 上游模块 | Memoria 的做法 |
 | --- | --- |
-| [DailyNote](https://github.com/lioensky/VCPToolBox/blob/main/Plugin/DailyNote/plugin-manifest.json) 负责日记创建、更新及写入协调 | 笔记本对应日记集合。正文、作者、最后编辑人、UTC 时间、标签、快照与向量在 SQLite WAL 的同一写事务内生效，版本号防止旧写入覆盖修改。 |
-| [KnowledgeBaseManager](https://github.com/lioensky/VCPToolBox/blob/main/KnowledgeBaseManager.js) 协调文件、分块和索引 | 每段最多 160 字符，重叠 32 字符。带标题计算本地 MiniLM 归一化向量，模型最多处理 128 tokens，超出的尾部可能被截断。关键词仍覆盖整段。 |
-| [TagMemoEngine](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoEngine.js) 与 [TagMemoV10](https://github.com/lioensky/VCPToolBox/blob/main/TagMemoV10Engine.js) | 查询直接命中的标签和高分片段标签作为起点。用共现次数除以两个标签出现次数乘积的平方根，向相邻标签最多传播两次。详情显示关键词、语义或关联标签。 |
-| [RAGDiaryPlugin](https://github.com/lioensky/VCPToolBox/blob/main/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js) 支持时间路、父文档展开、联合检索和去重 | 在指定范围做中文双字、英文词 BM25 和余弦相似度检索。每条取最佳片段，叠加标签分、时间衰减和置顶分。45 天后新鲜度加成减半，旧记录仍保留基础权重。memory_read 回到整条。 |
+| [DailyNote](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/Plugin/DailyNote/plugin-manifest.json) 负责日记创建、更新及写入协调 | 笔记本对应日记集合。正文、作者、最后编辑人、UTC 时间、标签、快照与向量在 SQLite WAL 的同一写事务内生效，版本号防止旧写入覆盖修改。 |
+| [KnowledgeBaseManager](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/KnowledgeBaseManager.js) 协调文件、分块和索引 | 每段最多 160 字符，重叠 32 字符。带标题计算本地 MiniLM 归一化向量，模型最多处理 128 tokens，超出的尾部可能被截断。关键词仍覆盖整段。 |
+| [TagMemoEngine](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/TagMemoEngine.js) 与 [TagMemoV10](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/TagMemoV10Engine.js) | 查询直接命中的标签和高分片段标签作为起点。用共现次数除以两个标签出现次数乘积的平方根，向相邻标签最多传播两次。详情显示关键词、语义或关联标签。 |
+| [RAGDiaryPlugin](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js) 支持时间路、父文档展开、联合检索和去重 | 在指定范围做中文双字、英文词 BM25 和余弦相似度检索。每条取最佳片段，叠加标签分、时间衰减和置顶分。45 天后新鲜度加成减半，旧记录仍保留基础权重。memory_read 回到整条。 |
+| [RiverMemo](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/docs/RIVERMEMO_TOPOLOGY_V3.md) 的双曲检索与拓扑评分 | 在关键词和余弦相似度的基础上，加入双曲距离和标签路径分数。详见[双曲检索与联想](#双曲检索与联想)。 |
+| [AgentDream](https://github.com/lioensky/VCPToolBox/blob/511635d38ff1ba4f3dfead2f369690035fb74777/AgentDream.md) 的记忆回顾、联想与审批 | 在同一笔记本内找出重复、关联和可能的冲突。详见[梦境整理与自主记忆重组](#梦境整理与自主记忆重组)。 |
 | VCP 在模型调用前提供相关上下文 | 通过可选 UserPromptSubmit 钩子注入片段。模型可继续调用 memory_search、memory_read、memory_write、memory_update、memory_history。 |
 
 ## 双曲检索与联想
@@ -92,5 +105,7 @@ MCP 提供主动工具。要在每轮提交时自动查找，运行 `python conn
 
 ## 第三方资源
 
-- [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)，采用 [Xenova 量化 ONNX 转换及 tokenizer](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2)。模型许可 Apache-2.0，见 MODEL-LICENSE.txt。完整包中仅重排文件路径。
-- 来源图标取自 [Simple Icons v13](https://github.com/simple-icons/simple-icons/tree/13.0.0)，Claude 图标调整了填色。标识归各品牌所有。
+- **客户端接入** · 通过 [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) 提供 stdio 工具。自动召回遵循 [Codex Hooks](https://developers.openai.com/codex/hooks/) 和 [Claude Code Hooks](https://code.claude.com/docs/en/hooks) 的接口约定。
+- **本地推理** · 使用 [Hugging Face Tokenizers](https://github.com/huggingface/tokenizers) 分词，用 [ONNX Runtime](https://github.com/microsoft/onnxruntime) 计算文本向量。梦境叙事可选接入 [Ollama](https://github.com/ollama/ollama)。
+- **向量模型** · [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)，采用 [Xenova 量化 ONNX 转换及 tokenizer](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2)。模型许可 Apache-2.0，见 [MODEL-LICENSE.txt](MODEL-LICENSE.txt)。完整包中仅重排文件路径。
+- **界面图标** · 来源图标取自 [Simple Icons v13](https://github.com/simple-icons/simple-icons/tree/13.0.0)，Claude 图标调整了填色。标识归各品牌所有。
