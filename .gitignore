@@ -1,0 +1,6 @@
+.venv/
+data/
+model/
+__pycache__/
+*.db*
+*.part

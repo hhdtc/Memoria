@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memoria · 共享记忆库</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="logo.svg">
+<script defer src="main.js"></script>
+</head>
+<body>
+<aside>
+<div class="logo"><img src="logo.svg" width="34">Memoria</div>
+<nav id="nav"></nav>
+<div class="bottom"><button data-do="guide"><i data-icon="plug"></i>接入指南<i data-icon="arrow"></i></button>
+<button data-do="status"><i data-icon="database"></i>存储与索引<i data-icon="arrow"></i></button></div>
+</aside>
+<div class="shade" data-do="sidebar"></div>
+<main>
+<header><button aria-label="切换侧边栏" data-do="sidebar"><i data-icon="panel"></i></button><span class="sep"></span><span class="crumb">记忆空间</span><i data-icon="right"></i><strong id="page">全部记忆</strong>
+<div class="grow"></div><button class="status" data-do="status"><b></b><span id="online">连接中</span></button>
+<button class="primary" data-do="new"><i data-icon="plus"></i>新建记忆</button></header>
+<section>
+<div class="hero"><div><h1 id="heading">全部记忆</h1><p id="desc">集中管理你与 Codex、Claude 的共享记忆</p></div></div>
+<div class="bar">
+<label class="search"><i data-icon="search"></i><input id="query" aria-label="搜索记忆" placeholder="搜索记忆内容、标题或标签…" maxlength="500"><kbd>/</kbd><button hidden id="clear" data-do="clear" aria-label="清空搜索"><i data-icon="x"></i></button></label>
+<button class="control" id="filter" data-do="filter"><i data-icon="filter"></i><span>筛选</span></button>
+<div class="switch"><button title="卡片视图" data-do="grid"><i data-icon="grid"></i></button><button title="列表视图" data-do="list"><i data-icon="list"></i></button></div>
+</div>
+<div id="filters" hidden><label>来源<select id="source"><option value="">所有来源</option><option>Codex</option><option>Claude</option><option>我</option></select></label><label>从<input id="since" type="date"></label><label>至<input id="until" type="date"></label><button data-do="reset">重置</button></div>
+<div class="info"><span id="count"></span><div class="grow"></div><button id="sort" data-do="sort"><i data-icon="sort"></i><span>最近更新</span><i data-icon="down"></i></button></div>
+<div id="cards"></div><button hidden id="more" class="control" data-do="more">加载更多</button>
+</section>
+</main>
+<dialog></dialog><div id="menu" hidden></div><div id="toast" hidden></div>
+</body></html>
