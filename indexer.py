@@ -3,10 +3,32 @@ from array import array
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import math
+import os
 
 import numpy as np
 
 import river
+
+
+def _backend():
+    mode = os.getenv("MEMORIA_BACKEND", "auto").lower()
+    if mode == "python":
+        return None
+    if mode not in ("auto", "rust"):
+        raise ValueError("MEMORIA_BACKEND must be auto, rust or python")
+    try:
+        import memoria_native
+        if getattr(memoria_native, "API_VERSION", None) != 1:
+            raise ImportError("Incompatible memoria-native extension")
+    except ImportError:
+        if mode == "rust":
+            raise
+        return None
+    return memoria_native
+
+
+_native = _backend()
+BACKEND = "rust" if _native else "python"
 
 
 def _unit_rows(x):
@@ -19,7 +41,8 @@ def _dot(x, y):
 
 
 class Index:
-    def __init__(self, notes, chunks, tokenizer):
+    def __init__(self, notes, chunks, tokenizer, *, backend=_native):
+        self.native = backend is not None
         self.notes = list(notes.values())
         self.ids = {n['id']: i for i, n in enumerate(self.notes)}
         self.tags = defaultdict(list)
@@ -29,10 +52,31 @@ class Index:
         for i, n in enumerate(self.notes):
             for t in n['tags']:
                 self.tags[t].append(i)
-                self.graph[t].update(u for u in n['tags'] if u != t)
+                if not self.native:
+                    self.graph[t].update(u for u in n['tags'] if u != t)
         self.tags = {t: np.asarray(xs) for t, xs in self.tags.items()}
         self.owner = np.array([self.ids[r['id']] for r in chunks], dtype=np.intp)
         self.body = [r['body'] for r in chunks]
+        if self.native:
+            self.graph = backend.TagGraph([note['tags'] for note in self.notes])
+            # Normalize on the Python side to preserve Unicode case mappings.
+            rows = []
+            for i, body in zip(self.owner, self.body):
+                note = self.notes[i]
+                weighted = ' '.join([note['title']]*2 + note['tags'] + [body])
+                rows.append((weighted.lower(), (note['title']+' '+body).lower()))
+            self.lexical = backend.LexicalIndex(rows)
+        else:
+            self._build_postings(notes,chunks,tokenizer)
+        self.vectors = None
+        self.present = np.array([bool(r['embedding']) for r in chunks])
+        if self.present.any():
+            zero = bytes(len(next(r['embedding'] for r in chunks if r['embedding'])))
+            self.vectors = np.frombuffer(b''.join(r['embedding'] or zero for r in chunks),
+                                         dtype=np.float32).reshape(len(chunks), -1)
+            self._geometry()
+
+    def _build_postings(self,notes,chunks,tokenizer):
         self.text = []
         # Compact postings, so a query only visits occurrences of its own terms.
         self.postings = {}
@@ -49,13 +93,6 @@ class Index:
                 idx.append(k)
                 tf.append(count)
         self.length = 1.2*(.25+.75*np.asarray(sizes)/max(1,sum(sizes)/max(1,len(sizes))))
-        self.vectors = None
-        self.present = np.array([bool(r['embedding']) for r in chunks])
-        if self.present.any():
-            zero = bytes(len(next(r['embedding'] for r in chunks if r['embedding'])))
-            self.vectors = np.frombuffer(b''.join(r['embedding'] or zero for r in chunks),
-                                         dtype=np.float32).reshape(len(chunks), -1)
-            self._geometry()
 
     def _geometry(self):
         # One vote per embedded note. Hyperbolic point norms and the background
@@ -89,7 +126,11 @@ class Index:
     def _point(self, v, depth):
         return river.project(v - .35*max(0.,float(v@self.axis))*self.axis, depth)
 
-    def _base(self, q, words, v, use_river):
+    def _lexical(self, q, words):
+        if self.native:
+            bm, exact = self.lexical.search(q, list(words))
+            return np.frombuffer(bm, np.float64), np.frombuffer(exact, np.bool_)
+
         bm = np.zeros(len(self.body))
         for t in words:
             if t not in self.postings:
@@ -97,6 +138,10 @@ class Index:
             idx, tf = (np.frombuffer(x,np.uint32) for x in self.postings[t])
             bm[idx] += math.log((len(bm)+1)/(len(idx)+.5))*tf*2.2/(tf+self.length[idx])
         exact = np.fromiter((q in text for text in self.text), bool, count=len(bm))
+        return bm, exact
+
+    def _base(self, q, words, v, use_river):
+        bm, exact = self._lexical(q, words)
         lexical = (bm > 0) | exact
         dense = v is not None and self.vectors is not None
         sim = _dot(self.vectors,v) if dense else np.zeros(len(bm))
@@ -117,6 +162,20 @@ class Index:
             scores += .18*np.exp(-distances/1.65)
         return scores, lexical, sim, distances, tags
 
+    def _routes(self, q, best, tag_geometry, use_river):
+        if self.native:
+            geometry = [(t, float(sim), float(d)) for t,(sim,d) in tag_geometry.items()]
+            bonus, paths = self.graph.routes(q, best.tobytes(), geometry, use_river)
+            return np.frombuffer(bonus, np.float64), paths
+        paths = river.routes(q,self.tags,self.graph,best,tag_geometry) if use_river else {}
+        bonus = np.zeros(len(best))
+        for t,idx in self.tags.items():
+            if t in q:
+                bonus[idx] = .54
+            elif t in paths:
+                bonus[idx] = np.maximum(bonus[idx],min(.18,.42*paths[t][0]))
+        return bonus, paths
+
     def search(self, q, words, v, use_river, links, offset, limit, order):
         scores, lexical, sim, distances, tag_geometry = self._base(q,words,v,use_river)
         # Reduce all chunks by parent, preferring the first on ties.
@@ -130,13 +189,7 @@ class Index:
         hits = np.flatnonzero(winners<len(scores))
         parts = winners[hits]
         evidence[hits] = lexical[parts] | (sim[parts]>=.45) | np.isfinite(distances[parts])
-        paths = river.routes(q,self.tags,self.graph,best,tag_geometry) if use_river else {}
-        bonus = np.zeros(n)
-        for t,idx in self.tags.items():
-            if t in q:
-                bonus[idx] = .54
-            elif t in paths:
-                bonus[idx] = np.maximum(bonus[idx],min(.18,.42*paths[t][0]))
+        bonus, paths = self._routes(q, best, tag_geometry, use_river)
         source = np.zeros(n,np.int64)
         reward = np.zeros(n)
         for a,b,weight in links:

@@ -90,6 +90,9 @@ def request(action, args):
 
 def _local(action,args):
     import memory
+    if action=='backend':
+        from indexer import BACKEND
+        return BACKEND
     if action=='search':
         return memory.search(**args)
     if action=='embed':

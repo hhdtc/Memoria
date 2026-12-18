@@ -44,6 +44,23 @@ py -3.12 -m venv .venv
 - connect.py 使用两个客户端各自的 CLI 写入用户级 MCP 配置。CLI 必须已安装且在 PATH 中。可单独指定 codex 或 claude。先用 `codex mcp list`、`claude mcp list` 查看是否有同名 memoria 服务，避免替换原有配置。要移除可用 `codex mcp remove memoria` 和 `claude mcp remove --scope user memoria`。重启客户端并按客户端提示信任该本地服务。
 - 对于支持本地 stdio 的其他客户端，command 是虚拟环境 python 的绝对路径，args 是 ["/绝对路径/app.py","mcp","--agent","Claude"]。这里没有给 Claude 网页版或远程 Codex 机器提供公网接口。
 
+## Rust 检索加速（可选）
+
+安装 [Rust 工具链](https://rustup.rs/)（稳定版 1.83 或更高版本）和系统编译工具，在已安装 Memoria 依赖的 Python 虚拟环境中执行下列命令。Windows 使用虚拟环境中的 python.exe。首次构建需要下载 [maturin](https://github.com/PyO3/maturin)、[PyO3](https://github.com/PyO3/pyo3) 和 [memchr](https://github.com/BurntSushi/memchr) 等依赖。
+
+```bash
+python app.py stop
+python -m pip install ./native
+python app.py backend
+python app.py warm
+```
+
+- `backend` 输出 `rust` 表示已启用。重启正在运行的网页和 MCP 客户端即可。保持同一个虚拟环境和数据库路径。无需下载新模型、迁移数据库或重算旧向量。
+- 完整下载包的 wheelhouse 目录提供 Linux x86-64（glibc 2.34 及以上、标准 CPython 3.11 及以上）的预编译包。此平台可把第二行换为 `python -m pip install --no-index --find-links=wheelhouse memoria-native`，无需本地编译。其他平台请从源码构建。
+- 默认 `MEMORIA_BACKEND=auto` 会加载兼容的扩展，缺失时继续使用 Python。切换前先停止现有共享进程，再为所有客户端设置 `MEMORIA_BACKEND=python` 或 `MEMORIA_BACKEND=rust`。强制 Rust 时扩展不可用会报错。可用 `python -m pip uninstall memoria-native` 卸载。
+- [Rust 实现](native/src)处理文档分词、BM25 倒排索引、精确子串匹配和标签图传播。中文连续双字匹配用最稀有的必要双字缩小逐字核对范围，单字和英文子串仍完整检查。标签传播仍保留 32 个种子、每个节点最多 24 条出边和两跳上限，同分按原顺序处理。模型、向量精度、双曲距离、时间衰减和梦境整理规则保持原样。
+- 在已安装扩展的环境执行 `python -m unittest -v` 进行双后端对照，执行 `python bench_native.py --count 10000 --rounds 5` 比较性能。复测脚本交替运行两个后端，使用同一批模板短记忆和预计算查询向量，检查前 8 条结果、总数、分值、片段与解释。统计的是内存索引构建和查询耗时，不含 SQLite 读取、模型推理、进程启动或网络传输。完整 Hook 路径可另用 `python bench.py` 测试。
+
 ## 检索性能与资源管理
 
 网页、Codex 和 Claude Code 默认按数据库共用一个本机检索进程。原有启动命令和 Hook 配置可继续使用。升级时先备份 data 并重启各客户端。新进程会在首次检索或计算向量时启动，闲置 15 分钟退出。网页和 MCP 仍各自管理 SQLite 写入与版本冲突。

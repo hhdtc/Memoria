@@ -183,7 +183,7 @@ def webapp():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['web','mcp','hook','reindex','dream','stop','warm'])
+    parser.add_argument('mode', choices=['web','mcp','hook','reindex','dream','stop','warm','backend'])
     parser.add_argument('--agent', choices=['Claude','Codex'], default='Codex')
     parser.add_argument('--book', default='')
     parser.add_argument('--port', type=int, default=3000)
@@ -198,6 +198,8 @@ if __name__ == '__main__':
         os.environ['MEMORIA_DEMO'] = '1'
     if args.mode == 'mcp':
         serve_mcp(args.agent)
+    elif args.mode == 'backend':
+        print(shared.request('backend',{}))
     elif args.mode == 'warm':
         shared.request('search',dict(q='memoria',book=args.book,limit=0))
     elif args.mode == 'hook':

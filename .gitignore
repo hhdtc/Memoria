@@ -7,3 +7,5 @@ __pycache__/
 
 *.memoria
 *.memoria.lock
+
+/native/target/

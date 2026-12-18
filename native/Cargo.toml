@@ -1,0 +1,18 @@
+[package]
+name = "memoria-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+publish = false
+
+[lib]
+name = "memoria_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.27", features = ["abi3-py311"] }
+memchr = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
