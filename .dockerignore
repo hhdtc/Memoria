@@ -1,0 +1,21 @@
+# Send only the application and build inputs, never local memories or credentials.
+**
+!Dockerfile
+!requirements.txt
+!MODEL-LICENSE.txt
+!download.py
+!app.py
+!demo.py
+!dream.py
+!indexer.py
+!memory.py
+!recall.py
+!river.py
+!shared.py
+!static/
+!static/*
+!native/
+!native/Cargo.lock
+!native/Cargo.toml
+!native/src/
+!native/src/*.rs

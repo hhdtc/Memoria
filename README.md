@@ -13,7 +13,58 @@ Memoria 让你、Codex CLI 和 Claude Code 在同一台计算机上共享长期�
 
 模型、推理工具、MCP 接口与图标的来源见[第三方资源](#第三方资源)。
 
-## 第一次启动
+## Docker Compose 一键启动
+
+安装支持 BuildKit 的 Docker 和 Compose v2，在仓库根目录执行以下命令。宿主机无需安装 Python、Rust 或向量模型。
+
+```bash
+docker compose up -d --build --wait
+docker compose ps
+```
+
+打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)。首次构建需要联网拉取镜像和依赖，编译 Rust 扩展并下载、校验 MiniLM 模型。容器以非 root 用户运行，网页仅发布在宿主机回环地址。网页没有登录认证，请勿直接暴露到公网。端口被占用时，在项目根目录的 `.env` 中添加 `MEMORIA_PORT=3090` 并重新启动，访问 http://127.0.0.1:3090 。
+
+<details>
+<summary>可选配置 · 使用自定义根证书的网络代理</summary>
+
+如果代理导致构建时 HTTPS 证书校验失败，可在本地创建 `compose.override.yaml`，将路径改为包含系统根证书和可信代理根证书的 PEM 证书包。仅在构建时挂载，无需关闭 TLS 校验或把证书打进镜像。
+
+```yaml
+services:
+  memoria:
+    build:
+      secrets: [build_ca]
+secrets:
+  build_ca:
+    file: /path/to/ca-bundle.pem
+```
+
+</details>
+
+### 接入 Codex 与 Claude Code
+
+在宿主机执行以下命令，将 `/path/to/Memoria/compose.yaml` 替换为实际绝对路径。保留 `-T` 以便客户端使用标准输入输出传输 MCP 消息。两个客户端与网页共用运行中的容器和数据库，无需额外开放端口。
+
+```bash
+codex mcp add memoria -- docker compose -f "/path/to/Memoria/compose.yaml" exec -T memoria python app.py mcp --agent Codex
+claude mcp add --scope user memoria -- docker compose -f "/path/to/Memoria/compose.yaml" exec -T memoria python app.py mcp --agent Claude
+```
+
+如果宿主机有 Python，也可在仓库根目录执行 `python connect.py --compose --register codex claude` 自动填写路径。只执行 `python connect.py --compose` 可生成可选的自动召回 Hook 配置。已有同名 MCP 服务时，先核对旧配置和数据位置。注册后重启客户端，按下方「验证共享」检查。容器停止期间无法调用上述工具。
+
+### 数据与维护
+
+- 数据写入 Docker 命名卷 `memoria-data`，挂载点为 `/app/data`。首次启动默认使用空库，**不会自动读取或覆盖**宿主机的 `data/memory.db`。Compose 项目名默认来自目录名，改名或使用不同的 `-p` 会选择其他卷。
+- `docker compose down` 会保留命名卷。**不要使用 `docker compose down -v`，它会删除记忆卷。** 更新代码后再次执行启动命令即可重建。
+- `docker compose logs -f memoria` 查看日志，`docker compose exec -T memoria python app.py backend` 检查 Rust，`docker compose exec -T memoria python app.py warm` 预热，`docker compose exec -T memoria python app.py dream` 立即整理。
+- 在线备份可使用下面的 SQLite 备份命令。将目标文件名换为未占用的安全位置，妥善保管备份。备份包含个人记忆及历史版本。
+
+```bash
+docker compose exec -T memoria python -c "import sqlite3; sqlite3.connect('/app/data/memory.db').backup(sqlite3.connect('/tmp/memoria-backup.db'))"
+docker compose cp memoria:/tmp/memoria-backup.db ./memoria-backup.db
+```
+
+## 在宿主机直接运行
 
 建议使用 Python 3.11 或 3.12。在解压后的 memoria 目录打开终端。先选好固定目录，移动目录后要重新注册客户端。
 
@@ -88,7 +139,7 @@ python app.py warm
 
 ## 让记忆在回答前自动出现
 
-MCP 提供主动工具。要在每轮提交时自动查找，运行 `python connect.py`，将输出的 JSON 合并到所需客户端的配置。只运行该命令不会写入任何配置。已有 hooks 时把条目追加进 UserPromptSubmit 数组，避免覆盖其他配置。建议按项目用 `python connect.py --book 项目名称` 限定自动召回范围，减少无关信息。
+MCP 提供主动工具。要在每轮提交时自动查找，运行 `python connect.py`（Docker 部署用 `python connect.py --compose`），将输出的 JSON 合并到所需客户端的配置。只运行该命令不会写入任何配置。已有 hooks 时把条目追加进 UserPromptSubmit 数组，避免覆盖其他配置。建议追加 `--book 项目名称` 限定自动召回范围，减少无关信息。
 
 - [Codex Hooks](https://developers.openai.com/codex/hooks/) 可用受信任项目中的 .codex/hooks.json，或用户目录 ~/.codex/hooks.json。按版本要求检查 /hooks 并批准。
 - [Claude Code Hooks](https://code.claude.com/docs/en/hooks) 用 .claude/settings.local.json 或 ~/.claude/settings.json。重启后在 /hooks 核对。

@@ -105,7 +105,8 @@ def webapp():
         return dict(revision=revision, count=len(rows), pins=sum(n['pinned'] for n in rows),
                     trash=trash, books=m.Counter(n['book'] for n in rows),
                     tags=m.Counter(t for n in rows for t in json.loads(n['tags'])).most_common(),
-                    semantic=m.semantic, demo=os.environ.get('MEMORIA_DEMO') == '1')
+                    semantic=m.semantic, demo=os.environ.get('MEMORIA_DEMO') == '1',
+                    compose=os.environ.get('MEMORIA_COMPOSE') == '1')
 
     def action(body):
         op = body.pop('op')
@@ -230,5 +231,5 @@ if __name__ == '__main__':
         if args.demo and not m.DB.exists():
             import demo
             demo.seed()
-        uvicorn.run(webapp(), host='0.0.0.0' if os.getenv('CODEX_PREVIEW_HOST') else '127.0.0.1',
-                    port=args.port, access_log=False)
+        host = '0.0.0.0' if os.getenv('CODEX_PREVIEW_HOST') else '127.0.0.1'
+        uvicorn.run(webapp(), host=os.getenv('MEMORIA_HOST', host), port=args.port, access_log=False)

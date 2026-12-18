@@ -222,10 +222,14 @@ document.addEventListener('click',async e=>{
   const snapshots=await api(op,{id:n.id})
   modal('版本记录',snapshots.map((v,i)=>`<details ${i?'':'open'}><summary>v${v.version} · ${esc(v.editor)} · ${new Date(v.updated).toLocaleString()} ${v.deleted?'已移除':''}</summary><b>${esc(v.title)}</b><p>${esc(v.book)} · ${esc(v.tags.join(' / '))}</p><div class="prose">${esc(v.content)}</div></details>`).join(''));break}
  case 'status':modal('存储与索引',`<p>${data.demo?'当前为独立示例库，请勿写入敏感资料。':'当前为共享记忆库。'}共 ${data.count} 条记忆，回收站 ${data.trash} 条。</p><div class="prose">SQLite · WAL\n${data.semantic?'多语言 MiniLM · 384 维本地向量':'向量模型未安装 · 运行 python download.py 后重启并执行 python app.py reindex'}\nBM25 关键词检索 · 双曲距离 · 两跳标签传播 · 时间衰减</div><p>来源标识代表创建者。回收站和历史版本保留原文。日期筛选按 UTC 创建日期计算。</p>`);break
- case 'guide':modal('接入共享记忆',`<p>在项目目录安装依赖后，使用同一个 Python 环境和 app.py 绝对路径注册 MCP 服务。将下方路径换为本机实际路径。</p>
- <h3>Codex</h3><pre>codex mcp add memoria -- /path/python /path/app.py mcp --agent Codex</pre>
- <h3>Claude Code</h3><pre>claude mcp add --scope user memoria -- /path/python /path/app.py mcp --agent Claude</pre>
- <p>重启客户端后，尝试让 Codex 保存一条记忆，再让 Claude 用 memory_search 搜索。自动召回配置见 README。${data.demo?'此预览使用示例库，命令默认连接正式库。':''}</p>`);break
+ case 'guide':{
+  const cmd=data.compose?'docker compose -f "/path/to/Memoria/compose.yaml" exec -T memoria python app.py':'/path/python /path/app.py'
+  const tip=data.compose?'在宿主机上执行以下命令，将 compose.yaml 路径换为实际绝对路径。使用时请保持容器运行。':'在项目目录安装依赖后，使用同一个 Python 环境注册 MCP 服务。将下方路径换为本机实际绝对路径。'
+  modal('接入共享记忆',`<p>${tip}</p>
+  <h3>Codex</h3><pre>codex mcp add memoria -- ${cmd} mcp --agent Codex</pre>
+  <h3>Claude Code</h3><pre>claude mcp add --scope user memoria -- ${cmd} mcp --agent Claude</pre>
+  <p>重启客户端后，尝试让 Codex 保存一条记忆，再让 Claude 用 memory_search 搜索。自动召回配置见 README。${data.demo?'此预览使用示例库，命令默认连接正式库。':''}</p>`);break
+ }
  }
  }catch(err){if(dialog.open)$('.error').textContent=err.message;else toast(err.message)}
 })

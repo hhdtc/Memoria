@@ -9,3 +9,6 @@ __pycache__/
 *.memoria.lock
 
 /native/target/
+
+.env
+compose.override.yaml

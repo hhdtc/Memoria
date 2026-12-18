@@ -10,11 +10,16 @@ from pathlib import Path
 
 app = str(Path(__file__).resolve().with_name('app.py'))
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--compose', action='store_true', help='Use the running Docker Compose service')
 parser.add_argument('--register', nargs='+', choices=['codex','claude'])
 parser.add_argument('--book', help='Limit automatic recall to this notebook')
 parser.add_argument('--budget', type=int, default=400, help='Approximate token budget per prompt')
 opts = parser.parse_args()
-prefix = [sys.executable, app]
+if opts.compose:
+    compose = str(Path(app).with_name('compose.yaml'))
+    prefix = ['docker', 'compose', '-f', compose, 'exec', '-T', 'memoria', 'python', 'app.py']
+else:
+    prefix = [sys.executable, app]
 failed = []
 for name in opts.register or []:
     cli = shutil.which(name)

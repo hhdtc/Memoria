@@ -1,0 +1,27 @@
+services:
+  memoria:
+    build: .
+    environment:
+      MEMORIA_COMPOSE: "1"
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MEMORIA_PORT:-3000}:3000"
+    volumes:
+      - memoria-data:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from urllib.request import Request, urlopen
+          req = Request('http://127.0.0.1:3000/api', data=b'{"op":"revision"}', headers={'X-Memoria': '1', 'Content-Type': 'application/json'})
+          with urlopen(req, timeout=4) as response:
+              int(response.read())
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+volumes:
+  memoria-data:
