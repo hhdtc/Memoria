@@ -1,16 +1,17 @@
 import json
-import math
+from functools import lru_cache
+from collections import OrderedDict
 import os
 import re
 import sqlite3
 import threading
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone, date
 from pathlib import Path
 
 import numpy as np
-import river
+from indexer import Index
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from download import folder, files
@@ -38,7 +39,8 @@ class Note(BaseModel):
         return result
 
 
-def vector(text):
+@lru_cache(maxsize=64)
+def _embed(text):
     global encoder
     if not semantic:
         return None
@@ -58,6 +60,10 @@ def vector(text):
         v = session.run(None, dict(input_ids=ids, attention_mask=np.ones_like(ids),
                                    token_type_ids=np.zeros_like(ids)))[0].mean(axis=1)[0]
         return v / max(np.linalg.norm(v), 1e-8)
+
+
+def vector(text):
+    return _embed(text) if semantic else None
 
 
 @contextmanager
@@ -83,10 +89,34 @@ def connect(write=False):
         CREATE TABLE IF NOT EXISTS dream_state(
           id INTEGER PRIMARY KEY,enabled INTEGER DEFAULT 1,revision INTEGER DEFAULT 0,last_run TEXT);
 
+        CREATE INDEX IF NOT EXISTS dream_a ON dreams(a);
+        CREATE INDEX IF NOT EXISTS dream_b ON dreams(b);
+        CREATE INDEX IF NOT EXISTS notes_sort ON notes(deleted,updated DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS notes_book ON notes(book,deleted);
+        CREATE TABLE IF NOT EXISTS search_epoch(id INTEGER PRIMARY KEY,version INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS dream_dirty(id INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS dream_changes BEFORE UPDATE ON notes BEGIN
+          INSERT OR IGNORE INTO dream_dirty SELECT b FROM dreams WHERE active AND a=OLD.id;
+          INSERT OR IGNORE INTO dream_dirty SELECT a FROM dreams WHERE active AND b=OLD.id;
+          INSERT OR IGNORE INTO dream_dirty VALUES(OLD.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS dream_embeddings AFTER UPDATE OF embedding ON chunks BEGIN
+          INSERT OR IGNORE INTO dream_dirty VALUES(NEW.id);
+        END;
         CREATE TRIGGER IF NOT EXISTS invalidate_dreams AFTER UPDATE ON notes BEGIN
           UPDATE dreams SET active=0 WHERE a=NEW.id OR b=NEW.id;
         END;
         """)
+        if not con.execute('SELECT 1 FROM search_epoch').fetchone():
+            # Cover other MCP processes, restores, bulk imports and late reindexing.
+            with con:
+                con.execute('BEGIN IMMEDIATE')
+                for table in ('notes','chunks'):
+                    for event in ('INSERT','UPDATE','DELETE'):
+                        con.execute(f'''CREATE TRIGGER IF NOT EXISTS bump_{table}_{event}
+                            AFTER {event} ON {table} BEGIN
+                            UPDATE search_epoch SET version=version+1; END''')
+                con.execute('INSERT OR IGNORE INTO search_epoch(id) VALUES(1)')
         if not con.execute('SELECT 1 FROM dream_state').fetchone():
             con.execute('INSERT OR IGNORE INTO dream_state(id) VALUES(1)')
             con.commit()
@@ -118,13 +148,13 @@ def history(i):
             'SELECT snapshot FROM history WHERE id=? ORDER BY version DESC', (i,))]
 
 
-def save(note, author, i=None, version=None, deleted=False):
+def save(note, author, i=None, version=None, deleted=False, *, embed=vector):
     # Compute embeddings outside the transaction. Version check and index swap are atomic.
     parts = []
     if not deleted:
         for start in range(0, len(note.content), 128):
             chunk = note.content[start:start+160]
-            v = vector(note.title[:40] + ' ' + chunk)
+            v = embed(note.title[:40] + ' ' + chunk)
             parts.append((chunk, None if v is None else v.tobytes()))
             if start+160 >= len(note.content):
                 break
@@ -160,6 +190,31 @@ def tokens(s):
             yield word
 
 
+_indexes = OrderedDict()
+_index_lock = threading.Lock()
+
+
+def _index(c, where, params):
+    epoch = c.execute('SELECT version FROM search_epoch').fetchone()[0]
+    stat = DB.stat()
+    key = (DB, stat.st_dev, stat.st_ino, epoch, where, tuple(params))
+    with _index_lock:
+        if key not in _indexes:
+            notes = {r['id']: unpack(r) for r in c.execute(
+                f'SELECT n.* FROM notes n WHERE {where} ORDER BY updated DESC,id DESC',params)}
+            chunks = c.execute(f"""SELECT ch.* FROM notes n JOIN chunks ch ON n.id=ch.id
+                                   WHERE {where} ORDER BY ch.id,ch.part""",params).fetchall()
+            # Bound memory to two scopes, discarding superseded generations.
+            for old in list(_indexes):
+                if old[:4] != key[:4]:
+                    del _indexes[old]
+            if len(_indexes) >= 2:
+                _indexes.popitem(last=False)
+            _indexes[key] = Index(notes,chunks,tokens)
+        _indexes.move_to_end(key)
+        return _indexes[key]
+
+
 def search(q='', book='', tag='', author='', pinned=False, deleted=False,
            since='', until='', limit=50, offset=0, order='', use_river=True):
     if since:
@@ -167,95 +222,36 @@ def search(q='', book='', tag='', author='', pinned=False, deleted=False,
     if until:
         date.fromisoformat(until)
     q = q.strip().lower()
+    clauses, params = ['n.deleted=?'], [int(deleted)]
+    for name, value in [('book',book),('author',author),('pinned',pinned)]:
+        if value:
+            clauses.append(f'n.{name}=?')
+            params.append(value)
+    if tag:
+        clauses.append('EXISTS(SELECT 1 FROM json_each(n.tags) WHERE value=?)')
+        params.append(tag.lower())
+    if since:
+        clauses.append('n.created>=?')
+        params.append(since)
+    if until:
+        clauses.append('substr(n.created,1,10)<=?')
+        params.append(until)
+    where = ' AND '.join(clauses)
     with connect() as c:
-        rows = [unpack(r) for r in c.execute('SELECT * FROM notes WHERE deleted=? ORDER BY updated DESC,id DESC', (deleted,))]
-        notes = {n['id']: n for n in rows if (not book or n['book'] == book)
-                 and (not tag or tag.lower() in n['tags']) and (not author or n['author'] == author)
-                 and (not pinned or n['pinned']) and since <= n['created'][:10] <= (until or '9999-12-31')}
-        if q and notes and not deleted:
-            links = [r for r in c.execute("SELECT * FROM dreams WHERE active AND status!='dismissed'")
-                     if r['a'] in notes and r['b'] in notes]
-            chunks = [r for r in c.execute('SELECT * FROM chunks') if r['id'] in notes]
-    if not q:
-        ranked = list(notes.values())
-    elif deleted:
-        ranked = [n for n in notes.values() if q in (n['title']+n['content']+' '.join(n['tags'])).lower()]
-    elif notes:
-        ranked = rank(q, notes, chunks, links, use_river)
-    else:
-        ranked = []
-    if order in ('最早创建', '最新创建', '最近更新'):
-        ranked.sort(key=lambda n: n['updated' if order == '最近更新' else 'created'], reverse=order != '最早创建')
-    return {'total': len(ranked), 'items': ranked[offset:offset+limit]}
-
-
-def rank(q, notes, chunks, links, use_river):
-    query = set(tokens(q))
-    v = vector(q)
-    distances, tag_geometry = river.geometry(v, chunks, notes) if use_river else ({}, {})
-    # BM25, with document frequencies measured over the filtered chunk set.
-    bags = []
-    df = Counter()
-    for row in chunks:
-        n = notes[row['id']]
-        bag = Counter(tokens(' '.join([n['title']]*2 + n['tags'] + [row['body']])))
-        bags.append(bag)
-        df.update(query.intersection(bag))
-    avg = max(1, sum(b.total() for b in bags)/max(1, len(bags)))
-    best = {}
-    for row, bag in zip(chunks, bags):
-        i = row['id']
-        n = notes[i]
-        length = 1.2*(.25+.75*bag.total()/avg)
-        bm25 = sum(math.log((len(bags)+1)/(df[t]+.5))*bag[t]*2.2/(bag[t]+length)
-                   for t in query.intersection(bag))
-        exact = q in (n['title']+' '+row['body']).lower()
-        sim = float(v @ np.frombuffer(row['embedding'], dtype=np.float32)) if v is not None and row['embedding'] else 0
-        score = .48*bm25/(1+bm25) + .42*exact + .85*max(0, sim-.38)
-        reasons = []
-        if bm25 or exact:
-            reasons.append('关键词')
-        if sim >= .45:
-            reasons.append('语义')
-        dist = distances.get((i,row['part']))
-        if dist is not None and (sim >= .43 or bm25 or exact):
-            score += .18 * math.exp(-dist / 1.65)
-            reasons.append(f'双曲距离 {dist:.2f}')
-        if score > best.get(i, (0,))[0]:
-            best[i] = (score, reasons, row['body'])
-    paths = river.routes(q, notes, best, tag_geometry) if use_river else {}
-    # One extra hop per dream, never propagate generated prose or disputed facts.
-    related = {}
-    for link in links:
-        if link['kind'] == '待核对':
-            continue
-        for src,dst in [(link['a'],link['b']),(link['b'],link['a'])]:
-            strength = best.get(src,(0,))[0]
-            approved = link['status'] == 'accepted'
-            if strength < .38 or (not approved and link['confidence'] < .72):
-                continue
-            reward = min(1.,strength) * (.23 if approved else .12)
-            if reward > related.get(dst,(0,))[0]:
-                related[dst] = (reward,src)
-    results = []
-    now = datetime.now(timezone.utc)
-    for i, n in notes.items():
-        score, why, excerpt = best.get(i, (0, [], n['content'][:160]))
-        direct = [t for t in n['tags'] if t in q]
-        if direct:
-            score += .54
-            why.append('标签 · ' + max(direct,key=len))
-        strength, path = max((paths.get(t,(0,[])) for t in n['tags']), default=(0,[]))
-        if path and not direct:
-            score += min(.18, .42*strength)
-            why.append('河网 · ' + ' → '.join(path))
-        if i in related:
-            reward, src = related[i]
-            score += reward
-            why.append(f'梦境关联 · #{src}')
-        if score < .065 or not why:
-            continue
-        days = max(0, (now-datetime.fromisoformat(n['created'])).days)
-        score = score * (.78+.22*2**(-days/45)) + .04*n['pinned']
-        results.append(dict(n, score=round(score, 4), reasons=why, excerpt=excerpt))
-    return sorted(results, key=lambda n: -n['score'])
+        if not q or deleted:
+            sort = {'最早创建':'created ASC','最新创建':'created DESC'}.get(order,'updated DESC')
+            sql = f'SELECT n.* FROM notes n WHERE {where} ORDER BY {sort},id DESC'
+            if q:
+                found = [unpack(r) for r in c.execute(sql,params)]
+                found = [n for n in found if q in (n['title']+n['content']+' '.join(n['tags'])).lower()]
+                return {'total': len(found), 'items': found[offset:offset+limit]}
+            total = c.execute(f'SELECT count(*) FROM notes n WHERE {where}',params).fetchone()[0]
+            rows = c.execute(sql+' LIMIT ? OFFSET ?',(*params,limit,offset))
+            return {'total':total,'items':[unpack(r) for r in rows]}
+        index = _index(c,where,params)
+        if not index.notes:
+            return {'total':0,'items':[]}
+        links = c.execute("""SELECT a,b,CASE WHEN status='accepted' THEN .23 ELSE .12 END
+            FROM dreams WHERE active AND kind!='待核对' AND status!='dismissed'
+            AND (status='accepted' OR confidence>=.72)""").fetchall()
+    return index.search(q,set(tokens(q)),vector(q),use_river,links,offset,limit,order)

@@ -12,6 +12,7 @@ app = str(Path(__file__).resolve().with_name('app.py'))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--register', nargs='+', choices=['codex','claude'])
 parser.add_argument('--book', help='Limit automatic recall to this notebook')
+parser.add_argument('--budget', type=int, default=400, help='Approximate token budget per prompt')
 opts = parser.parse_args()
 prefix = [sys.executable, app]
 failed = []
@@ -25,7 +26,7 @@ for name in opts.register or []:
     if subprocess.run(cmd).returncode:
         failed.append(name)
 
-hook = [*prefix, 'hook']
+hook = [*prefix, 'hook', '--budget',str(opts.budget)]
 if opts.book:
     hook += ['--book',opts.book]
 command = subprocess.list2cmdline(hook) if os.name == 'nt' else shlex.join(hook)

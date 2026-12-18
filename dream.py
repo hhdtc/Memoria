@@ -1,6 +1,7 @@
 """Versioned, reversible memory consolidation. Only source notes enter the next cycle."""
 from collections import defaultdict
 from datetime import datetime, timezone
+from bisect import bisect_left
 import hashlib
 import json
 import os
@@ -48,9 +49,9 @@ def classify(a, b, sim):
     same = _norm(a['title']) == _norm(b['title'])
     if x == y:
         return '重复', '正文相同', 1.
-    overlap = set(m.tokens(x)) & set(m.tokens(y))
-    union = set(m.tokens(x)) | set(m.tokens(y))
-    jac = len(overlap)/max(len(union), 1)
+    left, right = a['_words'], b['_words']
+    common = len(left.intersection(right))
+    jac = common/max(len(left)+len(right)-common, 1)
     if not (same or shared or sim >= .72 or jac >= .5):
         return None
     # Treat changing numbers, dates or negation as signals, never as resolved facts.
@@ -66,27 +67,68 @@ def classify(a, b, sim):
         return '关联', why, max(.35, sim, jac)
 
 
-def _candidates(notes, vectors):
-    # Bounded nearest-neighbour graph per notebook. A pair is kept only once.
-    by_book = defaultdict(list)
+def _pairs(group, vectors, changed):
+    """Exact on small books. Bound lexical and semantic neighbours in large books."""
+    if len(group) <= 96:
+        for i in sorted(changed):
+            for j in group:
+                if j != i and (j not in changed or i<j):
+                    yield min(i,j),max(i,j)
+        return
+    # Deterministic sign projections let similar vectors meet without n*n floats.
+    buckets = defaultdict(list)
+    keys = {}
+    projection = None
+    for i, note in group.items():
+        features = [('content',_norm(note['content'])),('title',_norm(note['title']))]
+        features.extend(('tag',t) for t in note['tags'])
+        x = vectors.get(i)
+        if x is not None:
+            if projection is None:
+                projection = np.random.default_rng(42).standard_normal((8,8,len(x)),dtype=np.float32)
+            bits = np.packbits(np.einsum('ijk,k->ij',projection,x)>0,axis=1)
+            features.extend((k,int(b)) for k,b in enumerate(bits.ravel()))
+        # A few stable lexical buckets also work without a model.
+        features.extend(('word',w) for w in sorted(note['_words'])[:4])
+        keys[i] = features
+        for f in features:
+            buckets[f].append(i)
+    seen = set()
+    for i in sorted(changed):
+        candidates = set()
+        for f in keys[i]:
+            ids = buckets[f]
+            k = bisect_left(ids,i)
+            candidates.update(ids[max(0,k-4):k+5])
+        for j in sorted(candidates-{i}):
+            edge = min(i,j),max(i,j)
+            if edge not in seen:
+                seen.add(edge)
+                yield edge
+
+
+def _candidates(notes, vectors, changed, degree, metrics):
+    by_book = defaultdict(dict)
     for n in notes:
-        by_book[n['book']].append(n)
+        n['_words'] = set(m.tokens(_norm(n['content'])))
+        by_book[n['book']][n['id']] = n
     for group in by_book.values():
-        edges = {}
-        for i, a in enumerate(group):
-            for b in group[i+1:]:
-                x, y = vectors.get(a['id']), vectors.get(b['id'])
-                sim = float(x@y) if x is not None and y is not None else 0.
-                item = classify(a, b, sim)
-                if item:
-                    edges[a['id'], b['id']] = (*item, a, b)
-        degree = defaultdict(int)
-        for kind, why, score, a, b in sorted(edges.values(), key=lambda x:-x[2]):
-            if max(degree[a['id']], degree[b['id']]) >= 3:
+        edges = []
+        for i,j in _pairs(group,vectors,changed.intersection(group)):
+            if degree[i]>=3 or degree[j]>=3:
                 continue
-            degree[a['id']] += 1
-            degree[b['id']] += 1
-            yield kind, why, score, a, b
+            metrics['comparisons'] += 1
+            x,y = vectors.get(i),vectors.get(j)
+            sim = float(x@y) if x is not None and y is not None else 0.
+            item = classify(group[i],group[j],sim)
+            if item:
+                edges.append((*item,i,j))
+        for kind,why,score,i,j in sorted(edges,key=lambda x:(-x[2],x[3],x[4])):
+            if max(degree[i],degree[j])>=3:
+                continue
+            degree[i] += 1
+            degree[j] += 1
+            yield kind,why,score,group[i],group[j]
 
 
 def _summary(a, b):
@@ -104,29 +146,51 @@ def _revision(c):
     return c.execute('SELECT coalesce(max(rowid),0) FROM history').fetchone()[0]
 
 
-def run(automatic=False):
+def run(automatic=False, full=False):
     if not _guard.acquire(blocking=False):
         return {'busy': True}
     try:
         with m.connect() as c:
             rev = _revision(c)
+            epoch = c.execute('SELECT version FROM search_epoch').fetchone()[0]
+            state = c.execute('SELECT * FROM dream_state').fetchone()
             if automatic:
-                state = c.execute('SELECT * FROM dream_state').fetchone()
-                if not state['enabled'] or rev == state['revision']:
+                if not state['enabled'] or (rev == state['revision'] and not c.execute('SELECT 1 FROM dream_dirty LIMIT 1').fetchone()):
                     return {'skipped':True}
                 t = c.execute('SELECT max(updated) FROM notes').fetchone()[0]
                 if t and (datetime.now(timezone.utc)-datetime.fromisoformat(t)).total_seconds() < 600:
                     return {'skipped':True}
-            notes = [m.unpack(r) for r in c.execute('SELECT * FROM notes WHERE deleted=0 ORDER BY id')]
-            existing = {r['key']: (r['insight'],r['status']) for r in c.execute('SELECT key,insight,status FROM dreams')}
+            full = full or not state['last_run'] or state['revision'] > rev
+            # SQLite trigger marks both endpoints before invalidating old edges.
+            changed = {r[0] for r in c.execute('SELECT id FROM dream_dirty')}
+            changed.update(r[0] for r in c.execute('SELECT DISTINCT id FROM history WHERE rowid>?',
+                                                   (state['revision'],)))
+            if not full and not changed:
+                total = c.execute('SELECT count(*) FROM dreams WHERE active').fetchone()[0]
+                return {'scanned':0,'comparisons':0,'groups':total,'new':0}
+            if full:
+                changed = {r[0] for r in c.execute('SELECT id FROM notes WHERE deleted=0')}
+            c.execute('CREATE TEMP TABLE touched(id INTEGER PRIMARY KEY)')
+            c.executemany('INSERT INTO touched VALUES(?)',((i,) for i in changed))
+            c.execute("""CREATE TEMP TABLE relevant AS SELECT id FROM notes WHERE deleted=0 AND
+                         book IN (SELECT book FROM notes JOIN touched USING(id))""")
+            c.execute('CREATE UNIQUE INDEX relevant_id ON relevant(id)')
+            notes = [m.unpack(r) for r in c.execute('SELECT n.* FROM notes n JOIN relevant USING(id) ORDER BY id')]
+            existing,degree = {},defaultdict(int)
+            for r in c.execute('SELECT key,a,b,insight,status,active FROM dreams WHERE a IN relevant OR b IN relevant'):
+                existing[r['key']] = (r['insight'],r['status'])
+                if r['active'] and not full and r['a'] not in changed and r['b'] not in changed:
+                    degree[r['a']] += 1
+                    degree[r['b']] += 1
             sums = {}
-            for i, blob in c.execute('SELECT id,embedding FROM chunks WHERE embedding IS NOT NULL'):
+            for i, blob in c.execute('SELECT id,embedding FROM chunks WHERE id IN relevant AND embedding IS NOT NULL'):
                 sums[i] = sums.get(i, 0) + np.frombuffer(blob, np.float32)
+        metrics = {'comparisons':0,'scanned':len(notes)}
         vectors = {i:unit(x) for i,x in sums.items()}
         rows = []
         now = datetime.now(timezone.utc).isoformat()
         budget = 3
-        for kind, why, score, a, b in _candidates(notes, vectors):
+        for kind, why, score, a, b in _candidates(notes, vectors, changed, degree, metrics):
             key = hashlib.sha256(f"{a['id']}@{a['version']}/{b['id']}@{b['version']}".encode()).hexdigest()
             summary = _summary(a,b)
             insight, status = existing.get(key, ('','pending'))
@@ -137,13 +201,23 @@ def run(automatic=False):
         with m.connect(True) as c:
             if rev != _revision(c) or (automatic and not c.execute('SELECT enabled FROM dream_state').fetchone()[0]):
                 return {'stale': True}
-            c.execute('UPDATE dreams SET active=0')
+            if epoch != c.execute('SELECT version FROM search_epoch').fetchone()[0]:
+                return {'stale':True}
+            if state['last_run'] != c.execute('SELECT last_run FROM dream_state').fetchone()[0]:
+                return {'stale':True}
+            if full:
+                c.execute('UPDATE dreams SET active=0 WHERE active')
+            else:
+                c.executemany('UPDATE dreams SET active=0 WHERE active AND (a=? OR b=?)',
+                              ((i,i) for i in changed))
+            c.execute('DELETE FROM dream_dirty')
             c.executemany('''INSERT INTO dreams(key,a,av,b,bv,kind,why,summary,insight,confidence,created)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET active=1,
                 confidence=excluded.confidence,why=excluded.why,kind=excluded.kind,
                 insight=CASE WHEN dreams.status='pending' THEN excluded.insight ELSE dreams.insight END''', rows)
             c.execute('UPDATE dream_state SET revision=?, last_run=?', (rev,now))
-        return {'scanned':len(notes),'groups':len(rows),'new':sum(r[0] not in existing for r in rows)}
+            total = c.execute('SELECT count(*) FROM dreams WHERE active').fetchone()[0]
+        return dict(metrics,groups=total,new=sum(r[0] not in existing for r in rows))
     finally:
         _guard.release()
 
@@ -189,7 +263,8 @@ def report(book='', limit=100, offset=0):
             status='dismissed',status='accepted',kind='待核对' DESC,confidence DESC,key''', (book,book)).fetchall()
         clusters = topics(rows)
         cluster_index = {i: ids for ids in clusters for i in ids}
-        return dict(state, clusters=len(clusters), dirty=state['revision'] != _revision(c), total=len(rows),
+        dirty = state['revision'] != _revision(c) or bool(c.execute('SELECT 1 FROM dream_dirty LIMIT 1').fetchone())
+        return dict(state, clusters=len(clusters), dirty=dirty, total=len(rows),
                     model=os.getenv('MEMORIA_OLLAMA_MODEL',''),
                     items=[dict(r, group=cluster_index.get(r['a'],[])[:30]
                                 if r['status'] != 'dismissed' and r['kind'] != '待核对'

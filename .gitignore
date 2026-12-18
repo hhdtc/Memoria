@@ -4,3 +4,6 @@ model/
 __pycache__/
 *.db*
 *.part
+
+*.memoria
+*.memoria.lock

@@ -26,6 +26,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         m.DB = self.old
 
     async def test_mcp(self):
+        self.addCleanup(subprocess.run, [sys.executable,app,'stop'], env=self.env, check=True)
         async with AsyncExitStack() as stack:
             async def connect(name):
                 server = StdioServerParameters(command=sys.executable, args=[app,'mcp','--agent',name], env=self.env)
