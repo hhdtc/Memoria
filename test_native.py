@@ -76,5 +76,19 @@ class NativeParity(unittest.TestCase):
                     self.assertEqual(self.fast.search(*args),self.fallback.search(*args))
 
     def test_invalid_buffer(self):
-        with self.assertRaises(ValueError):
-            self.fast.graph.routes('abc',b'',[],True)
+        for length in (0, 128 * 8 - 1, 128 * 8 + 1):
+            with self.subTest(length=length), self.assertRaises(ValueError):
+                self.fast.graph.routes('abc', bytes(length), [], True)
+
+    def test_binding_keywords_and_empty_buffers(self):
+        lexical = rust.LexicalIndex(rows=[])
+        graph = rust.TagGraph(rows=[])
+        self.assertEqual(lexical.search(q='词', words=['词']), (b'', b''))
+        self.assertEqual(graph.routes(q='词', hits=b'', geometry=[], enabled=False), (b'', {}))
+
+    def test_returned_paths_outlive_graph(self):
+        graph = rust.TagGraph([['水', '山']])
+        bonuses, paths = graph.routes(q='水', hits=bytes(8), geometry=[], enabled=True)
+        del graph
+        self.assertEqual(np.frombuffer(bonuses, np.float64).tolist(), [.54])
+        self.assertEqual(paths['山'][1], ['水', '山'])

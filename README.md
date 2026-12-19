@@ -112,6 +112,28 @@ python app.py warm
 - [Rust 实现](native/src)处理文档分词、BM25 倒排索引、精确子串匹配和标签图传播。中文连续双字匹配用最稀有的必要双字缩小逐字核对范围，单字和英文子串仍完整检查。标签传播仍保留 32 个种子、每个节点最多 24 条出边和两跳上限，同分按原顺序处理。模型、向量精度、双曲距离、时间衰减和梦境整理规则保持原样。
 - 在已安装扩展的环境执行 `python -m unittest -v` 进行双后端对照，执行 `python bench_native.py --count 10000 --rounds 5` 比较性能。复测脚本交替运行两个后端，使用同一批模板短记忆和预计算查询向量，检查前 8 条结果、总数、分值、片段与解释。统计的是内存索引构建和查询耗时，不含 SQLite 读取、模型推理、进程启动或网络传输。完整 Hook 路径可另用 `python bench.py` 测试。
 
+### Rust 代码规范与检查
+
+`native/` 采用 [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) 的通用规则，并参考 [Rust 官方风格指南](https://doc.rust-lang.org/style-guide/) 和 [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)。标有 Chromium、Fuchsia 等特定项目的规则仅适用于相应项目。
+
+在仓库根目录、已安装依赖的 Python 虚拟环境中运行以下检查。修改 Rust 源码后请重新安装扩展，确保对照测试加载本次构建。
+
+```bash
+rustup component add rustfmt clippy
+cargo fmt --manifest-path native/Cargo.toml --check
+cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path native/Cargo.toml --locked
+python -m pip install ./native
+python -c "import memoria_native"
+python -m unittest -v test_native
+```
+
+[Cargo 配置](native/Cargo.toml) 检查公开 API 文档，并启用针对通配符导入、`unwrap()`、冗余克隆和文档格式的 Clippy 规则。代码评审时还需检查以下三点。
+
+- 根模块只负责注册 Python 扩展，检索实现放在按主要类型命名的模块里。跨模块调用使用模块名限定，类型显式导入。
+- 只读数据优先借用。用具名字段表达容易混淆的数值，用枚举表达传播模式。保留 PyO3 接口的关键字参数、布尔开关和元组布局，确保旧客户端可继续调用。
+- 在 Python 接口校验外部缓冲区，错误通过 Python 异常返回。仅在内部不变量保证成功时使用 `expect`，并说明理由。调整评分和标签传播时核对两端的分数、顺序和路径。
+
 ## 检索性能与资源管理
 
 网页、Codex 和 Claude Code 默认按数据库共用一个本机检索进程。原有启动命令和 Hook 配置可继续使用。升级时先备份 data 并重启各客户端。新进程会在首次检索或计算向量时启动，闲置 15 分钟退出。网页和 MCP 仍各自管理 SQLite 写入与版本冲突。
